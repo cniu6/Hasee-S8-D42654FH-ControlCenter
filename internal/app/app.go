@@ -1015,7 +1015,7 @@ func (s *Service) SetFanBoost(on bool) string {
 		s.Ctrl.UpdateSettings(s.ctrlSettings(cfg))
 		if on {
 			if cfg.BoostMaxSpeed < 100 {
-				return fmt.Sprintf("[模拟] 已开启静音强冷（上限 %d%% ≈ CPU %d / GPU %d RPM）", cfg.BoostMaxSpeed, cfg.BoostMaxSpeed*54, cfg.BoostMaxSpeed*52)
+				return fmt.Sprintf("[模拟] 已开启静音强冷（保底 %d%% ≈ CPU %d / GPU %d RPM，高温时按曲线取最高直至满转）", cfg.BoostMaxSpeed, cfg.BoostMaxSpeed*54, cfg.BoostMaxSpeed*52)
 			}
 			return "[模拟] 已开启硬件强冷满速 (EC[0xC3].b0 FANM)"
 		}
@@ -1044,8 +1044,8 @@ func (s *Service) SetFanBoost(on bool) string {
 		cfg = s.Cfg.Clone()
 		s.mu.Unlock()
 		s.Ctrl.UpdateSettings(s.ctrlSettings(cfg))
-		s.Logger.Printf("静音强冷开启 | 上限=%d%% (EC[0xC3].b0=0, 闭环写入 0x2C/0x2D)", cfg.BoostMaxSpeed)
-		return fmt.Sprintf("已开启静音强冷（上限 %d%% ≈ CPU %d / GPU %d RPM）", cfg.BoostMaxSpeed, cfg.BoostMaxSpeed*54, cfg.BoostMaxSpeed*52)
+		s.Logger.Printf("静音强冷开启 | 保底=%d%% (EC[0xC3].b0=0, 高温时按曲线取最高直至满转)", cfg.BoostMaxSpeed)
+		return fmt.Sprintf("已开启静音强冷（保底 %d%% ≈ CPU %d / GPU %d RPM，高温时按曲线取最高直至满转）", cfg.BoostMaxSpeed, cfg.BoostMaxSpeed*54, cfg.BoostMaxSpeed*52)
 	}
 
 	// Release EC 0x2C/0x2D first when hardware-boosting (100%) so manual targets do not interfere.
@@ -1104,7 +1104,7 @@ func (s *Service) SetBoostMaxSpeed(pct int) string {
 	if pct >= 100 {
 		return "强冷上限已设为 100%（硬件满速 FANM）"
 	}
-	return fmt.Sprintf("强冷上限已设为 %d%%（开启强冷时≈ CPU %d / GPU %d RPM）", pct, pct*54, pct*52)
+	return fmt.Sprintf("强冷上限已设为 %d%%（保底 ≈ CPU %d / GPU %d RPM，高温时按曲线取最高直至满转）", pct, pct*54, pct*52)
 }
 
 // ClearDiskLogs deletes active and rotated disk log files immediately.

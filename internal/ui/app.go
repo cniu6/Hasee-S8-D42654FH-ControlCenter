@@ -1646,7 +1646,7 @@ func (a *App) renderMainContent() {
 				s.BorderWidth(1, 0, 0, 0),
 				s.BorderColor(s.Palette.Border),
 			)).Children(func() {
-				ui.Text("神舟控制台 v2.3.0").Style(s.Of(s.FontSize(11), s.SingleLine(true), s.TextColor(a.col(func(t Theme) s.Color { return t.TextDim }))))
+				ui.Text("神舟控制台 v2.3.1").Style(s.Of(s.FontSize(11), s.SingleLine(true), s.TextColor(a.col(func(t Theme) s.Color { return t.TextDim }))))
 
 				// Clickable own-memory pill -> trim self memory immediately
 				ui.Row().Style(s.Of(

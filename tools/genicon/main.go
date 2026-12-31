@@ -157,7 +157,7 @@ func sortedKeys[V any](m map[uint16]V) []uint16 {
 func buildManifest() []byte {
 	return []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="com.shenzhou.fan" version="2.3.0.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="com.shenzhou.fan" version="2.3.1.0" processorArchitecture="*"/>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>

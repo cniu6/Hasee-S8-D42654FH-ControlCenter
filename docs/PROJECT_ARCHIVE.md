@@ -237,6 +237,10 @@ flowchart LR
   - **现象 / 需求**：任务管理器观察到明显后台 I/O（实测 5.8k 次写操作、8.4M 次 OtherIOCTL、196 KB 持续增长的日志及每秒拉起 `GmwmiCli.exe`）；同时强冷 `FANM=1` 固定满转偏吵，希望支持可调风扇上限。
   - **改动文件**：[GmwmiCli.cs](../tools/gmwmi-cli/GmwmiCli.cs)、[client.go](../internal/engine/gmwmi/client.go)、[watchdog.go](../internal/watchdog/watchdog.go)、[watchdog_test.go](../internal/watchdog/watchdog_test.go)、[main.go](../cmd/shenzhou-fan/main.go)、[device_windows.go](../internal/engine/pawnio/device_windows.go)、[logging.go](../internal/logging/logging.go)、[logging_test.go](../internal/logging/logging_test.go)、[config.go](../internal/config/config.go)、[config_test.go](../internal/config/config_test.go)、[controller.go](../internal/controller/controller.go)、[logic_test.go](../internal/controller/logic_test.go)、[app.go](../internal/app/app.go)、[app.go](../internal/ui/app.go)、[pages.go](../internal/ui/pages.go)、[build_release.ps1](../tools/build_release.ps1)、[README.md](../README.md)。
   - **实现要点**：`GmwmiCli.exe serve` 常驻管道消除每秒 `.NET` 进程启动；看门狗改用 `Local\ShenzhouFan_WD_HB/STOP_<pid>` 内核事件与 `WaitForMultipleObjects`（彻底移除每 3 秒磁盘心跳文件）；日志硬上限降至 `512 KB × 1`，新增 `DiskModeOff / Events / Verbose` 与 `PrintfMem` 并抑制未变转速的心跳刷屏；`waitBusIdle`/`waitStatus` 加入微秒退避大幅削减 PawnIO IOCTL；新增 `boost_max_speed`（60–100%，`<100%` 走闭环 `EC[0x2C/0x2D]` 不开 `FANM=1`，物理 `Fn+1` 亦遵守上限）。
+- **v2.3.1（2027-01-01 — 强冷保底与高温曲线取最高 + 打包清理与独立重启）**：
+  - **现象 / 需求**：静音强冷 `<100%` 此前在高温下会把曲线压低至 `boostCap` 并禁用 `FANM=1`；同时希望打包脚本自动清理旧 `dist/` 产物并通过 `explorer.exe` 独立拉起重启（避免被终端/任务 Job Object 连带关闭）。
+  - **改动文件**：[controller.go](../internal/controller/controller.go)、[logic_test.go](../internal/controller/logic_test.go)、[app.go](../internal/app/app.go)、[pages.go](../internal/ui/pages.go)、[app.go](../internal/ui/app.go)、[main.go](../tools/genicon/main.go)、[build_release.ps1](../tools/build_release.ps1)、[README.md](../README.md)。
+  - **实现要点**：`<100%` 强冷改为 `max(curve/target, boostCap)` 保底语义，移除将高温目标压回 `boostCap` 的分支，允许 `BoostAtMax` 在曲线 ≥95%（回差 90%）时正常触发硬件 `EC[0xC3].b0 FANM=1` 满转；单测 `TestControllerCappedBoostTakesMaxWithCurve` 覆盖 `45°C/78°C/90°C` 三段切换。
 
 ---
 

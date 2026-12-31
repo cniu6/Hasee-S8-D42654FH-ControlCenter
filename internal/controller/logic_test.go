@@ -181,15 +181,18 @@ func TestControllerClearsBoostAfterPartialFailure(t *testing.T) {
 	}
 }
 
-func TestControllerCappedBoostUsesWriteCapsNotFANM(t *testing.T) {
+func TestControllerCappedBoostTakesMaxWithCurve(t *testing.T) {
+	var mu sync.Mutex
 	temp := 45.0
 	read := func() SensorSnapshot {
+		mu.Lock()
 		v := temp
+		mu.Unlock()
 		return SensorSnapshot{CPU: &v}
 	}
 	be := &partialBoostBackend{}
 	st := Settings{
-		Curve:           DefaultCurve,
+		Curve:           []Point{{40, 30}, {50, 30}, {70, 60}, {78, 90}, {90, 100}},
 		Strategy:        "cpu",
 		ControlMode:     ControlModeCurve,
 		BoostAtMax:      true,
@@ -206,36 +209,72 @@ func TestControllerCappedBoostUsesWriteCapsNotFANM(t *testing.T) {
 	c.Start()
 	defer c.Stop()
 
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		be.mu.Lock()
-		has80 := false
-		for _, v := range be.writeTargets {
-			if v == 80 {
-				has80 = true
+	waitFor := func(cond func() bool, msg string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			be.mu.Lock()
+			ok := cond()
+			be.mu.Unlock()
+			if ok {
+				return
 			}
+			time.Sleep(15 * time.Millisecond)
 		}
-		be.mu.Unlock()
-		if has80 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		t.Fatalf("%s (boostCalls=%+v writeTargets=%+v)", msg, be.boostCalls, be.writeTargets)
 	}
 
+	// Stage 1: 45°C -> curve 30%, boost floor 80% wins (WriteCaps(80,80), no FANM).
+	waitFor(func() bool {
+		for _, v := range be.writeTargets {
+			if v == 80 {
+				return true
+			}
+		}
+		return false
+	}, "expected WriteCaps(80, 80) at 45C")
 	be.mu.Lock()
-	defer be.mu.Unlock()
 	for _, on := range be.boostCalls {
 		if on {
-			t.Fatalf("expected SetBoost(true) NOT called when BoostMaxSpeed=80, got %+v", be.boostCalls)
+			be.mu.Unlock()
+			t.Fatalf("expected SetBoost(true) NOT called at 45C, got %+v", be.boostCalls)
 		}
 	}
-	found80 := false
-	for _, v := range be.writeTargets {
-		if v == 80 {
-			found80 = true
+	be.mu.Unlock()
+
+	// Stage 2: 78°C -> curve 90% > boost floor 80%, curve wins (WriteCaps(90,90), no FANM).
+	mu.Lock()
+	temp = 78.0
+	mu.Unlock()
+	waitFor(func() bool {
+		for _, v := range be.writeTargets {
+			if v == 90 {
+				return true
+			}
+		}
+		return false
+	}, "expected WriteCaps(90, 90) at 78C")
+	be.mu.Lock()
+	for _, on := range be.boostCalls {
+		if on {
+			be.mu.Unlock()
+			t.Fatalf("expected SetBoost(true) NOT called at 78C, got %+v", be.boostCalls)
 		}
 	}
-	if !found80 {
-		t.Fatalf("expected WriteCaps(80, 80) for capped boost, got %+v", be.writeTargets)
-	}
+	be.mu.Unlock()
+
+	// Stage 3: 90°C -> curve 100% >= 95% with BoostAtMax=true -> hardware FANM engages.
+	mu.Lock()
+	temp = 90.0
+	mu.Unlock()
+	waitFor(func() bool {
+		for _, on := range be.boostCalls {
+			if on {
+				return true
+			}
+		}
+		return false
+	}, "expected SetBoost(true) at 90C when curve hits 100%")
 }

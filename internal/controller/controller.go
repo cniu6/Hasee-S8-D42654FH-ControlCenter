@@ -503,18 +503,20 @@ func (c *Controller) run() {
 			routineLog = c.logger.Printf
 		}
 
-		// Capped boost mode: keep EC[0xC3].b0=0 and drive EC[0x2C/0x2D] directly to boostCap.
-		manualCapped := !safetyHold && boostCap < 100 && st.ManualBoost
-		if manualCapped {
-			target = boostCap
-			mode = "boost"
+		// Quiet boost mode (<100%): use boostCap as a floor, always taking max(curve/target, boostCap).
+		// When high temperature pushes the curve above boostCap (up to 100% / hardware FANM),
+		// the higher cooling demand always wins.
+		if !safetyHold && st.ManualBoost && boostCap < 100 {
+			if failsafe || target < boostCap {
+				target = boostCap
+				mode = "boost"
+			}
 			skipWrite = false
-		} else if !safetyHold && !st.ManualBoost && st.BoostAtMax && boostCap < 100 && target >= 95 {
-			target = boostCap
 		}
 
-		// Real hardware Max-Fan Boost (EC[0xC3].b0 FANM on P006B0) when cap is 100%.
-		wantBoost := !safetyHold && boostCap >= 100 && (st.ManualBoost || (st.BoostAtMax && !skipWrite && (target >= 95 || (boostEngaged && target >= 90))))
+		// Real hardware Max-Fan Boost (EC[0xC3].b0 FANM on P006B0):
+		// engaged for manual 100% boost, or when BoostAtMax allows high-temp curve to hit >=95% (90% hysteresis).
+		wantBoost := !safetyHold && ((st.ManualBoost && boostCap >= 100) || (st.BoostAtMax && (!skipWrite || boostEngaged) && (target >= 95 || (boostEngaged && target >= 90))))
 
 		if wantBoost {
 			if !boostEngaged || lastAppliedVersion != ver || heartbeatDue {

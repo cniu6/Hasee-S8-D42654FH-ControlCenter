@@ -998,7 +998,7 @@ func (a *App) pageCooling() {
 						if p >= 100 {
 							return "原子置位 EC[0xC3].b0 FANM 满转"
 						}
-						return fmt.Sprintf("闭环锁定 EC[0x2C/0x2D]≈%d/%d RPM（不开 FANM）", p*54, p*52)
+						return fmt.Sprintf("强冷保底 %d%% (≈%d/%d RPM)，高温曲线更高时自动取最高直至满转", p, p*54, p*52)
 					}).Style(s.Of(s.FontSize(10.5), s.TextColor(a.col(func(t Theme) s.Color { return t.TextDim }))))
 				})
 				ui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true))).Children(func() {
