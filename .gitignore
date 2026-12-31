@@ -1,0 +1,16 @@
+# Reverse-engineering dumps, OEM binaries, BIOS backups & private reference data
+analysis/
+资料/
+
+# Build & release outputs
+dist/
+bin/*.exe
+bin/assets/
+
+# Runtime / temp / log artifacts
+.running_old*
+*.tmp
+*.rom
+*.i64
+*.log
+crash.log*
