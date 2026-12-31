@@ -255,29 +255,30 @@ func (d *Device) portWrite(ctx context.Context, port, val byte) error {
 	return err
 }
 
-// waitBusIdle requires ecLooksIdle to hold continuously for ecIdleSpan so we never
-// collide with Windows' ACPI EC burst transactions (which sit at 0x10/0x18 between bytes)
-// or steal a pending battery reply byte. Only after ecStaleAfter do we drain stale OBF bytes.
+// waitBusIdle confirms ecLooksIdle holds across ecIdleSpan with gentle sleeping
+// (cutting per-transaction DeviceIoControl calls from ~100+ down to ~2) while
+// never colliding with Windows' ACPI EC burst transactions.
 func (d *Device) waitBusIdle(ctx context.Context) error {
 	deadline := time.Now().Add(ecStatusTimeout)
-	var idleFrom time.Time
 	for time.Now().Before(deadline) {
 		st, err := d.portRead(ctx, ecCmdPort)
 		if err != nil {
 			return err
 		}
 		if !ecLooksIdle(st) {
-			idleFrom = time.Time{}
+			time.Sleep(500 * time.Microsecond)
 			continue
 		}
-		now := time.Now()
-		if idleFrom.IsZero() {
-			idleFrom = now
+		time.Sleep(ecIdleSpan)
+		st2, err := d.portRead(ctx, ecCmdPort)
+		if err != nil {
+			return err
 		}
-		if now.Sub(idleFrom) >= ecIdleSpan {
+		if ecLooksIdle(st2) {
 			d.busySince = time.Time{}
 			return nil
 		}
+		time.Sleep(500 * time.Microsecond)
 	}
 	now := time.Now()
 	if d.busySince.IsZero() {
@@ -302,13 +303,16 @@ func (d *Device) waitBusIdle(ctx context.Context) error {
 
 func (d *Device) waitStatus(ctx context.Context, flag byte, expectSet bool) error {
 	deadline := time.Now().Add(ecStatusTimeout)
-	for time.Now().Before(deadline) {
+	for attempt := 0; time.Now().Before(deadline); attempt++ {
 		st, err := d.portRead(ctx, ecCmdPort)
 		if err != nil {
 			return err
 		}
 		if (st&flag != 0) == expectSet {
 			return nil
+		}
+		if attempt >= 4 {
+			time.Sleep(150 * time.Microsecond)
 		}
 	}
 	return fmt.Errorf("EC 状态位 0x%02X 超时 (expectSet=%t)", flag, expectSet)

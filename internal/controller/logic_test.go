@@ -180,3 +180,62 @@ func TestControllerClearsBoostAfterPartialFailure(t *testing.T) {
 		t.Fatalf("expected WriteCaps(30, 30) to be committed after clearing boost")
 	}
 }
+
+func TestControllerCappedBoostUsesWriteCapsNotFANM(t *testing.T) {
+	temp := 45.0
+	read := func() SensorSnapshot {
+		v := temp
+		return SensorSnapshot{CPU: &v}
+	}
+	be := &partialBoostBackend{}
+	st := Settings{
+		Curve:           DefaultCurve,
+		Strategy:        "cpu",
+		ControlMode:     ControlModeCurve,
+		BoostAtMax:      true,
+		BoostMaxSpeed:   80,
+		ManualBoost:     true,
+		PanicCPU:        95,
+		PanicGPU:        95,
+		PollInterval:    10 * time.Millisecond,
+		SamplesPerCycle: 1,
+		Heartbeat:       10 * time.Second,
+		Hysteresis:      1,
+	}
+	c := New(read, be, st, nil)
+	c.Start()
+	defer c.Stop()
+
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		be.mu.Lock()
+		has80 := false
+		for _, v := range be.writeTargets {
+			if v == 80 {
+				has80 = true
+			}
+		}
+		be.mu.Unlock()
+		if has80 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	for _, on := range be.boostCalls {
+		if on {
+			t.Fatalf("expected SetBoost(true) NOT called when BoostMaxSpeed=80, got %+v", be.boostCalls)
+		}
+	}
+	found80 := false
+	for _, v := range be.writeTargets {
+		if v == 80 {
+			found80 = true
+		}
+	}
+	if !found80 {
+		t.Fatalf("expected WriteCaps(80, 80) for capped boost, got %+v", be.writeTargets)
+	}
+}

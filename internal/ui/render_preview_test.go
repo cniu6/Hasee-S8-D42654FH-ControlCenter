@@ -297,6 +297,8 @@ func TestRenderVisualPreview(t *testing.T) {
 	a.oemTaskExists.Set(true)
 	a.oemTaskEnabled.Set(false)
 	a.bootEnabled.Set(true)
+	a.boostMaxSpeed.Set(80)
+	a.diskLogMode.Set("events")
 
 	cases := []struct {
 		file    string

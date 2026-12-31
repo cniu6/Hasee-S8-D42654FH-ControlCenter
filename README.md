@@ -1,6 +1,6 @@
 # 神舟战神 S8 D42654FH 原生控制台 (Hasee QNLXS Control Center)
 
-![Version](https://img.shields.io/badge/version-v2.2.4-0ea5e9)
+![Version](https://img.shields.io/badge/version-v2.3.0-0ea5e9)
 ![Go](https://img.shields.io/badge/Go-1.27%20(CGO__ENABLED%3D0)-00ADD8?logo=go&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D6?logo=windows11&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-22c55e)
@@ -33,11 +33,11 @@
 ## 核心功能
 
 - **原生 Windows 11 界面**：石墨灰 + 晴空蓝暗/亮双主题、亚克力/云母/纯色材质切换、窗口不透明度（60%–100%，默认 88%）、失焦自动柔和暗化、全局矢量缩放（10%–250%，默认 110%，`Ctrl+0` 复位）、静默托盘与悬浮 HUD。
-- **真实 EC 闭环控风与强冷**：`3–12` 节点可拖拽风扇曲线（默认 8 节点，含静音/均衡/激进/10 节点/12 节点预设）、目标温度 PI 调节、手动定速；`ReadECStable` 防 `0x90` 瞬态误差；硬件强冷直控 `EC[0xC3].b0 (FANM)`（彻底屏蔽误写过热阈值的 `EC[0xD6]`），支持定时/降温自动关闭与倒计时。
+- **真实 EC 闭环控风与可调上限强冷**：`3–12` 节点可拖拽风扇曲线（默认 8 节点，含静音/均衡/激进/10 节点/12 节点预设）、目标温度 PI 调节、手动定速；`ReadECStable` 防 `0x90` 瞬态误差；强冷支持自定义 **60%–100% 上限**（`100%` 走 `EC[0xC3].b0 FANM` 硬件满转，`<100%` 走 `EC[0x2C/0x2D]` 静音闭环锁速，物理 `Fn+1` 同样受上限约束），支持定时/降温自动关闭与倒计时。
 - **独显直连 MUX 与功耗控制**：总览与 GPU 页顶部直达三档显卡输出切换（混合 Hybrid / 独显直连 Discrete / 纯核显 UMA）；Intel RAPL `PL1 / PL2 / Tau` 读写并在退出时自动恢复 BIOS 默认；RTX 4060 功耗墙与锁频；Windows 电源方案原生枚举联动；独立 Win 键锁、触控板与摄像头开关。
 - **CPU 实时限频监测与免拔电重刷功耗表**：只读解码白名单 `IntelMSR`（`0x19C / 0x1B1 / 0x1A2 / 0x198`）检测 `PROCHOT# / BD PROCHOT`、温度墙、功耗墙、电流墙、跨域限频与 `MCHBAR < 30W`；免驱动读取 AC 适配器与电池充放电功率（W）、容量（Wh）及系统 `MhzLimit`；一键通过 `WMI 0xFB00/0x0300` 强制 EC 重载功耗表。
 - **单任务最高级 `SYSTEM` 开机自启（大带小）**：仅保留 1 条 `ShenzhouFanControl_Boot` 开机任务（自动清理旧登录项与停用原厂 `\ControlCenter\ControlCenter`，保留 `HotKeyOSD`）；锁屏前直接控风，登录后自动以用户关联管理员令牌免 UAC 拉起静默托盘并平滑移交。
-- **崩溃自愈与低开销后台**：全局 `debug.SetCrashOutput` 写入 `crash.log`；独立 `--watchdog` 30 秒超时释放风扇回 BIOS 自动曲线并防循环重启（10 分钟最多 3 次）；硬化计划任务 XML（电池允许启动、拔电不强杀、永不超时）；无窗口时休眠重轮询并自动回收内存。
+- **超低后台 I/O 与崩溃自愈**：看门狗改用 Win32 内核事件（零心跳文件写盘）；`GmwmiCli.exe serve` 常驻管道消除每秒拉起 `.NET` 子进程；常规调速日志纯内存 300 条环形缓冲，磁盘日志硬上限 `512 KB × 1` 并支持切换「纯内存 0 写盘」与一键清空；PawnIO 端口等待加入退避大幅降低 IOCTL 频率；全局 `debug.SetCrashOutput` 写入 `crash.log`，独立 `--watchdog` 30 秒超时释放风扇回 BIOS 并防循环重启（10 分钟最多 3 次）。
 
 ## 快速使用
 
@@ -52,10 +52,10 @@
 
 ```powershell
 # 本地一键构建 + 单测 + 生成 dist/*.zip 与 SHA256SUMS.txt
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version v2.2.4
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version v2.3.0
 
 # 构建、打包、平滑重启本地运行实例并直接发布到 GitHub Release
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version v2.2.4 -PublishGitHub -RestartApp
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version v2.3.0 -PublishGitHub -RestartApp
 ```
 
 ## 安全声明

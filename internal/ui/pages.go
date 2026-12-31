@@ -94,11 +94,19 @@ func (a *App) fanBoostToggleBtn(fillWidth bool) {
 		extra = s.Width(s.Fill)
 	}
 	ui.Button(func() string {
+		capPct := a.boostMaxSpeed.Get()
 		if a.boostActive.Get() {
-			if rem := a.boostRemainStr.Get(); rem != "" {
-				return "强冷满速中 " + rem + " · 点击关闭"
+			lbl := "强冷满速中"
+			if capPct > 0 && capPct < 100 {
+				lbl = fmt.Sprintf("静音强冷 %d%%", capPct)
 			}
-			return "强冷满速运行中 · 点击关闭"
+			if rem := a.boostRemainStr.Get(); rem != "" {
+				return lbl + " " + rem + " · 点击关闭"
+			}
+			return lbl + " · 点击关闭"
+		}
+		if capPct > 0 && capPct < 100 {
+			return fmt.Sprintf("一键强冷 (%d%%)", capPct)
 		}
 		return "一键强冷满速"
 	}).Style(s.Of(
@@ -962,6 +970,36 @@ func (a *App) pageCooling() {
 						ui.Switch(a.turboBoost, "").Label("狂暴模式联动强冷")
 						ui.Text("切换狂暴模式时同步拉满强冷").Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.Text)))
 					})
+				})
+				ui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true))).Children(func() {
+					ui.Text("强冷转速上限").Style(s.Of(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Padding(0, 4, 0, 0)))
+					for _, opt := range []struct {
+						pct int
+						lbl string
+					}{
+						{70, "70% 安静"},
+						{80, "80% 均衡"},
+						{85, "85%"},
+						{90, "90%"},
+						{100, "100% 硬件满转"},
+					} {
+						pVal, pLbl := opt.pct, opt.lbl
+						ui.Button(pLbl).Style(a.chipStyle(func() bool { return a.boostMaxSpeed.Get() == pVal })).OnClick(func() {
+							a.boostMaxSpeed.Set(pVal)
+							go func() {
+								msg := a.svc.SetBoostMaxSpeed(pVal)
+								a.postRefreshAndToast(msg)
+							}()
+						})
+					}
+					ui.Spacer()
+					ui.Text(func() string {
+						p := a.boostMaxSpeed.Get()
+						if p >= 100 {
+							return "原子置位 EC[0xC3].b0 FANM 满转"
+						}
+						return fmt.Sprintf("闭环锁定 EC[0x2C/0x2D]≈%d/%d RPM（不开 FANM）", p*54, p*52)
+					}).Style(s.Of(s.FontSize(10.5), s.TextColor(a.col(func(t Theme) s.Color { return t.TextDim }))))
 				})
 				ui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true))).Children(func() {
 					ui.Text("强冷自动关闭").Style(s.Of(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Padding(0, 4, 0, 0)))
@@ -2834,6 +2872,32 @@ func (a *App) pageSettings() {
 					})
 				}
 			})
+			ui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true))).Children(func() {
+				ui.Text("磁盘日志策略").Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(96)))
+				for _, lm := range []struct {
+					key string
+					lbl string
+				}{
+					{"off", "纯内存 0 写盘"},
+					{"events", "仅关键事件 (默认)"},
+					{"verbose", "全量调试 (≤512KB×1)"},
+				} {
+					lk, ll := lm.key, lm.lbl
+					ui.Button(ll).Style(a.chipStyle(func() bool { return a.diskLogMode.Get() == lk })).OnClick(func() {
+						a.diskLogMode.Set(lk)
+						_ = a.svc.ApplyConfig(func(c *config.Config) { c.DiskLogMode = lk })
+						a.toastMsg("磁盘日志策略已设为: " + ll)
+					})
+				}
+				ui.Spacer()
+				ui.Button("清空磁盘日志").Style(a.secondaryBtnStyle()).OnClick(func() {
+					go func() {
+						msg := a.svc.ClearDiskLogs()
+						a.postRefreshAndToast(msg)
+					}()
+				})
+			})
+			ui.Text("默认常规调速日志仅留内存（300 条环形缓冲）；看门狗已切换纯内核事件（零心跳文件）；WMI 已改为常驻管道（消除每秒拉起子进程）。").Style(s.Of(s.Width(s.Fill), s.FontSize(11), s.TextColor(a.col(func(t Theme) s.Color { return t.TextDim }))))
 		})
 
 		a.card(s.Of(s.Width(s.Fill), s.Gap(10)), func() {

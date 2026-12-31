@@ -72,7 +72,9 @@ type Settings struct {
 	Target          TargetConfig
 	ManualSpeed     int
 	BoostAtMax      bool
+	BoostMaxSpeed   int // 60..100 (100=hardware FANM, <100=capped closed-loop WriteCaps)
 	ManualBoost     bool
+	RoutineLog      func(format string, v ...any)
 	PanicCPU        float64
 	PanicGPU        float64
 	PollInterval    time.Duration
@@ -491,13 +493,32 @@ func (c *Controller) run() {
 		}
 		heartbeatDue := lastWrite.IsZero() || time.Since(lastWrite) >= hb2
 
-		// Real hardware Max-Fan Boost (EC[0xC3].b0 FANM on P006B0):
-		// - ManualBoost forces full RPM at ANY low temperature.
-		// - BoostAtMax auto-engages boost when curve/manual target >= 95% (disengage < 90%).
-		wantBoost := !safetyHold && (st.ManualBoost || (st.BoostAtMax && !skipWrite && (target >= 95 || (boostEngaged && target >= 90))))
+		// Resolve boost speed cap (100 = native hardware FANM, 60..99 = quiet closed-loop WriteCaps).
+		boostCap := st.BoostMaxSpeed
+		if boostCap <= 0 || boostCap > 100 {
+			boostCap = 100
+		}
+		routineLog := st.RoutineLog
+		if routineLog == nil {
+			routineLog = c.logger.Printf
+		}
+
+		// Capped boost mode: keep EC[0xC3].b0=0 and drive EC[0x2C/0x2D] directly to boostCap.
+		manualCapped := !safetyHold && boostCap < 100 && st.ManualBoost
+		if manualCapped {
+			target = boostCap
+			mode = "boost"
+			skipWrite = false
+		} else if !safetyHold && !st.ManualBoost && st.BoostAtMax && boostCap < 100 && target >= 95 {
+			target = boostCap
+		}
+
+		// Real hardware Max-Fan Boost (EC[0xC3].b0 FANM on P006B0) when cap is 100%.
+		wantBoost := !safetyHold && boostCap >= 100 && (st.ManualBoost || (st.BoostAtMax && !skipWrite && (target >= 95 || (boostEngaged && target >= 90))))
 
 		if wantBoost {
 			if !boostEngaged || lastAppliedVersion != ver || heartbeatDue {
+				wasEngaged := boostEngaged
 				c.writeMu.Lock()
 				var okB, ok1, ok2 bool
 				if c.backend != nil {
@@ -527,7 +548,9 @@ func (c *Controller) run() {
 					if c.backendName() != EngineDryRun {
 						c.writeCount.Add(1)
 					}
-					c.logger.Printf("强冷满速已生效 engine=%s (EC[0xC3].b0 FANM=1 + 释放 0x2C/0x2D)", c.backendName())
+					if !wasEngaged {
+						routineLog("强冷满速已生效 engine=%s (EC[0xC3].b0 FANM=1 + 释放 0x2C/0x2D)", c.backendName())
+					}
 				} else {
 					writeOK = false
 					c.logger.Printf("强冷满速下发失败/部分失败 engine=%s boost=%t fan1=%t fan2=%t", c.backendName(), okB, ok1, ok2)
@@ -579,6 +602,8 @@ func (c *Controller) run() {
 			c.writeMu.Unlock()
 
 			if ok1 && ok2 {
+				prevApplied := applied
+				prevSpeed := currentSpeed
 				applied = true
 				writeOK = true
 				currentSpeed = target
@@ -591,7 +616,10 @@ func (c *Controller) run() {
 				if c.backendName() != EngineDryRun {
 					c.writeCount.Add(1)
 				}
-				c.logger.Printf("闭环目标转速提交成功 engine=%s mode=%s val=%d (0x%02X)", c.backendName(), mode, target, target)
+				// Suppress repetitive heartbeat logs when target speed did not change.
+				if !prevApplied || target != prevSpeed || forceAfterBoost {
+					routineLog("闭环目标转速提交成功 engine=%s mode=%s val=%d (0x%02X)", c.backendName(), mode, target, target)
+				}
 			} else {
 				writeOK = false
 				lastCommittedTemp = nil

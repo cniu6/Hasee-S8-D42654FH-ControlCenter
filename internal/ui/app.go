@@ -230,9 +230,11 @@ type App struct {
 	supportsHSR *ui.Signal[bool]
 	boostActive    *ui.Signal[bool]
 	boostAtMax     *ui.Signal[bool]
+	boostMaxSpeed  *ui.Signal[int]
 	turboBoost     *ui.Signal[bool]
 	boostAutoOff   *ui.Signal[string]
 	boostRemainStr *ui.Signal[string]
+	diskLogMode    *ui.Signal[string]
 	touchpadOn  *ui.Signal[bool]
 	winKeyLock  *ui.Signal[bool]
 	hdmiPlugged *ui.Signal[bool]
@@ -524,7 +526,7 @@ func calcFanPct(rpm uint16, maxRPM int) int {
 	return p
 }
 
-func formatFanTargetShort(lt controller.Latest, boostOn bool) string {
+func formatFanTargetShort(lt controller.Latest, boostOn bool, boostCap int) string {
 	if lt.FailSafe {
 		return "传感失效"
 	}
@@ -532,6 +534,9 @@ func formatFanTargetShort(lt controller.Latest, boostOn bool) string {
 		return "高温保护"
 	}
 	if boostOn || lt.BoostActive {
+		if boostCap > 0 && boostCap < 100 {
+			return fmt.Sprintf("强冷 %d%%", boostCap)
+		}
 		return "强冷 FANM"
 	}
 	if strings.EqualFold(lt.Engine, controller.EngineDryRun) {
@@ -636,9 +641,11 @@ func New(svc *app.Service) *App {
 		supportsHSR:      ui.NewSignal(snap.HWStatus.Valid && snap.HWStatus.SupportsHSR),
 		boostActive:      ui.NewSignal(snap.ManualBoost),
 		boostAtMax:       ui.NewSignal(cfg.BoostAtMax),
+		boostMaxSpeed:    ui.NewSignal(cfg.BoostMaxSpeed),
 		turboBoost:       ui.NewSignal(cfg.TurboLinkBoost),
 		boostAutoOff:     ui.NewSignal(cfg.BoostAutoOff),
 		boostRemainStr:   ui.NewSignal(""),
+		diskLogMode:      ui.NewSignal(cfg.DiskLogMode),
 		touchpadOn:       ui.NewSignal(snap.HWStatus.TouchpadEnabled),
 		winKeyLock:       ui.NewSignal(false),
 		hdmiPlugged:      ui.NewSignal(snap.DisplayStatus.HDMIPlugged),
@@ -1496,10 +1503,14 @@ func (a *App) renderMainContent() {
 					})))
 					ui.Text(func() string {
 						if a.boostActive.Get() {
-							if rem := a.boostRemainStr.Get(); rem != "" {
-								return "强冷中 " + rem
+							lbl := "强冷中"
+							if capPct := a.boostMaxSpeed.Get(); capPct > 0 && capPct < 100 {
+								lbl = fmt.Sprintf("强冷 %d%%", capPct)
 							}
-							return "强冷中"
+							if rem := a.boostRemainStr.Get(); rem != "" {
+								return lbl + " " + rem
+							}
+							return lbl
 						}
 						return "强冷"
 					}).Style(s.Of(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(func() s.Color {
@@ -1635,7 +1646,7 @@ func (a *App) renderMainContent() {
 				s.BorderWidth(1, 0, 0, 0),
 				s.BorderColor(s.Palette.Border),
 			)).Children(func() {
-				ui.Text("神舟控制台 v2.2.4").Style(s.Of(s.FontSize(11), s.SingleLine(true), s.TextColor(a.col(func(t Theme) s.Color { return t.TextDim }))))
+				ui.Text("神舟控制台 v2.3.0").Style(s.Of(s.FontSize(11), s.SingleLine(true), s.TextColor(a.col(func(t Theme) s.Color { return t.TextDim }))))
 
 				// Clickable own-memory pill -> trim self memory immediately
 				ui.Row().Style(s.Of(
@@ -2084,7 +2095,9 @@ func (a *App) refreshSnapshot() {
 	} else {
 		a.boostRemainStr.Set("")
 	}
-	fanTargetTxt := formatFanTargetShort(lt, boostOn)
+	fanTargetTxt := formatFanTargetShort(lt, boostOn, cfg.BoostMaxSpeed)
+	a.boostMaxSpeed.Set(cfg.BoostMaxSpeed)
+	a.diskLogMode.Set(cfg.DiskLogMode)
 	a.globalFanBadge.Set(fanTargetTxt)
 	switch cfg.ControlMode {
 	case controller.ControlModeManual:

@@ -32,9 +32,11 @@ type Config struct {
 	ManualSpeed       int                     `json:"manual_speed"`
 	WriteEngine       string                  `json:"write_engine"`     // pawnio | dryrun
 	SensorEngine      string                  `json:"sensor_engine"`    // auto | gmwmi | lhm | pawnio
-	BoostAtMax        bool                    `json:"boost_at_max"`     // auto-engage EC[0xC3].b0 (FANM) Max-Fan when target >= 95%
+	BoostAtMax        bool                    `json:"boost_at_max"`     // auto-engage EC[0xC3].b0 (FANM) Max-Fan when target >= 95% (or cap when BoostMaxSpeed < 100)
+	BoostMaxSpeed     int                     `json:"boost_max_speed"`  // 60..100, default 100 (100=hardware FANM, <100=quiet capped EC[0x2C/0x2D])
 	TurboLinkBoost    bool                    `json:"turbo_link_boost"` // engage Max-Fan when switching to 狂暴 mode
 	BoostAutoOff      string                  `json:"boost_auto_off"`   // off | 3m | 5m | 10m | temp50 | temp55
+	DiskLogMode       string                  `json:"disk_log_mode"`    // off | events | verbose (default events)
 	PanicCPUTemp      float64                 `json:"panic_cpu_temp"`
 	PanicGPUTemp      float64                 `json:"panic_gpu_temp"`
 	LinkPowerPlan     bool                    `json:"link_power_plan"`
@@ -69,8 +71,10 @@ func Default() Config {
 		WriteEngine:     controller.EnginePawnIO,
 		SensorEngine:    controller.SensorAuto,
 		BoostAtMax:      true,
+		BoostMaxSpeed:   100,
 		TurboLinkBoost:  false,
 		BoostAutoOff:    "5m",
+		DiskLogMode:     "events",
 		PanicCPUTemp:    92,
 		PanicGPUTemp:    87,
 		LinkPowerPlan:   true,
@@ -167,10 +171,22 @@ func Normalize(c Config) Config {
 	default:
 		c.SensorEngine = controller.SensorAuto
 	}
+	if c.BoostMaxSpeed == 0 {
+		c.BoostMaxSpeed = 100
+	} else if c.BoostMaxSpeed < 60 {
+		c.BoostMaxSpeed = 60
+	} else if c.BoostMaxSpeed > 100 {
+		c.BoostMaxSpeed = 100
+	}
 	switch c.BoostAutoOff {
 	case "off", "3m", "5m", "10m", "temp50", "temp55":
 	default:
 		c.BoostAutoOff = "5m"
+	}
+	switch c.DiskLogMode {
+	case "off", "events", "verbose":
+	default:
+		c.DiskLogMode = "events"
 	}
 	if c.PanicCPUTemp < 80 || c.PanicCPUTemp > 98 {
 		c.PanicCPUTemp = 92

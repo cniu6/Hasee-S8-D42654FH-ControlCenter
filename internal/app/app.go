@@ -154,7 +154,7 @@ type Service struct {
 	uiActive       atomic.Bool
 	uiWake         chan struct{}
 	hbStop         chan struct{}
-	hbPath        string
+	wdHandle       *watchdog.Handle
 	evCancel       context.CancelFunc
 	bgCancel       context.CancelFunc
 	stopOnce       sync.Once
@@ -165,6 +165,7 @@ func NewService(simulate bool, forceDryRun bool) *Service {
 	p := paths.Discover(controller.AppName)
 	logger, closeLog := logging.New(p.LogPath)
 	cfg, corrupted := config.Load(p.ConfigPath)
+	logger.SetDiskMode(cfg.DiskLogMode)
 	info := platform.Detect()
 	if forceDryRun || simulate || !info.ECWriteSafe {
 		if !forceDryRun && !simulate && !info.ECWriteSafe {
@@ -254,6 +255,9 @@ func (s *Service) Stop() {
 			s.PawnIODev = nil
 		}
 		s.mu.Unlock()
+		if s.GMWMI != nil {
+			s.GMWMI.Close()
+		}
 		if s.LHM != nil {
 			_ = s.LHM.Close()
 		}
@@ -281,37 +285,33 @@ func (s *Service) startWatchdog() {
 	if s.hbStop != nil {
 		return
 	}
-	s.hbPath = watchdog.HeartbeatPath(s.Paths.StateDir)
-	_ = watchdog.WriteHeartbeat(s.hbPath)
-	s.hbStop = make(chan struct{})
 	relaunchMode := "tray"
 	s.mu.RLock()
 	if s.ServiceMode {
 		relaunchMode = "service"
 	}
 	s.mu.RUnlock()
-	if err := watchdog.Start(watchdog.Config{
-		HeartbeatPath: s.hbPath,
-		Timeout:       watchdog.DefaultTimeout,
-		ModulePath:    s.Paths.PawnIOModule,
-		StateDir:      s.Paths.StateDir,
-		CrashLogPath:  s.Paths.CrashLogPath,
-		RelaunchMode:  relaunchMode,
-	}, s.Logger.Logger); err != nil {
+	h, err := watchdog.Start(watchdog.Config{
+		Timeout:      watchdog.DefaultTimeout,
+		ModulePath:   s.Paths.PawnIOModule,
+		StateDir:     s.Paths.StateDir,
+		CrashLogPath: s.Paths.CrashLogPath,
+		RelaunchMode: relaunchMode,
+	}, s.Logger.Logger)
+	if err != nil {
 		s.Logger.Printf("看门狗启动失败: %v", err)
-		close(s.hbStop)
-		s.hbStop = nil
 		return
 	}
+	s.wdHandle = h
+	s.hbStop = make(chan struct{})
 	stopCh := s.hbStop
-	path := s.hbPath
 	go func() {
 		tk := time.NewTicker(watchdog.HeartbeatInterval)
 		defer tk.Stop()
 		for {
 			select {
 			case <-tk.C:
-				_ = watchdog.WriteHeartbeat(path)
+				h.Pulse()
 			case <-stopCh:
 				return
 			}
@@ -324,9 +324,9 @@ func (s *Service) stopWatchdog() {
 		close(s.hbStop)
 		s.hbStop = nil
 	}
-	if s.hbPath != "" {
-		_ = removeFile(s.hbPath)
-		s.hbPath = ""
+	if s.wdHandle != nil {
+		s.wdHandle.Stop()
+		s.wdHandle = nil
 	}
 }
 
@@ -472,6 +472,7 @@ func (s *Service) ApplyConfig(fn func(*config.Config)) error {
 	s.mu.Unlock()
 
 	err := config.Save(s.Paths.ConfigPath, cfg)
+	s.Logger.SetDiskMode(cfg.DiskLogMode)
 	s.Ctrl.UpdateSettings(s.ctrlSettings(cfg))
 	return err
 }
@@ -493,7 +494,9 @@ func (s *Service) ctrlSettings(cfg config.Config) controller.Settings {
 		Target:          cfg.Target,
 		ManualSpeed:     cfg.ManualSpeed,
 		BoostAtMax:      cfg.BoostAtMax,
+		BoostMaxSpeed:   cfg.BoostMaxSpeed,
 		ManualBoost:     mb,
+		RoutineLog:      s.Logger.PrintfMem,
 		PanicCPU:        cfg.PanicCPUTemp,
 		PanicGPU:        cfg.PanicGPUTemp,
 		PollInterval:    time.Duration(cfg.PollIntervalMS) * time.Millisecond,
@@ -836,6 +839,11 @@ func (s *Service) watchEvents(ctx context.Context) {
 		s.mu.Unlock()
 		if isBoost && s.Ctrl != nil {
 			s.Ctrl.UpdateSettings(s.ctrlSettings(cfg))
+			if boostOn && cfg.BoostMaxSpeed < 100 {
+				go func() {
+					_ = s.SetFanBoost(true)
+				}()
+			}
 		}
 		s.Logger.Printf("WMI 热键事件: %s (%s)", ev.Summary, ev.RawHex)
 	})
@@ -1006,9 +1014,12 @@ func (s *Service) SetFanBoost(on bool) string {
 	if s.Simulate {
 		s.Ctrl.UpdateSettings(s.ctrlSettings(cfg))
 		if on {
+			if cfg.BoostMaxSpeed < 100 {
+				return fmt.Sprintf("[模拟] 已开启静音强冷（上限 %d%% ≈ CPU %d / GPU %d RPM）", cfg.BoostMaxSpeed, cfg.BoostMaxSpeed*54, cfg.BoostMaxSpeed*52)
+			}
 			return "[模拟] 已开启硬件强冷满速 (EC[0xC3].b0 FANM)"
 		}
-		return "[模拟] 已关闭硬件强冷满速 (EC[0xC3].b0 FANM)"
+		return "[模拟] 已关闭强冷，恢复温控曲线"
 	}
 
 	if dev == nil {
@@ -1016,11 +1027,28 @@ func (s *Service) SetFanBoost(on bool) string {
 		s.ManualBoost = false
 		s.BoostStartedAt = time.Time{}
 		s.mu.Unlock()
-		return "强冷满速 (EC[0xC3].b0 FANM) 需要启用 PawnIO EC 引擎并拥有管理员权限（已禁用误写 EC[0xD6] 的旧 WMI 通道）"
+		return "强冷控制需要启用 PawnIO EC 引擎并拥有管理员权限（已禁用误写 EC[0xD6] 的旧 WMI 通道）"
 	}
 
 	w := pawnio.NewWriter(dev, s.Logger.Logger)
-	// Release EC 0x2C/0x2D first when boosting so manual targets do not interfere.
+	// Capped quiet boost (< 100%): keep EC[0xC3].b0=0 and let closed-loop controller drive EC[0x2C/0x2D] = cap.
+	if on && cfg.BoostMaxSpeed < 100 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = w.WriteBit(ctx, controller.ECRegFanMax, 0x01, false)
+		cancel()
+		b := false
+		s.mu.Lock()
+		s.ManualBoost = true
+		s.BoostStartedAt = time.Now()
+		s.FanMaxHW = &b
+		cfg = s.Cfg.Clone()
+		s.mu.Unlock()
+		s.Ctrl.UpdateSettings(s.ctrlSettings(cfg))
+		s.Logger.Printf("静音强冷开启 | 上限=%d%% (EC[0xC3].b0=0, 闭环写入 0x2C/0x2D)", cfg.BoostMaxSpeed)
+		return fmt.Sprintf("已开启静音强冷（上限 %d%% ≈ CPU %d / GPU %d RPM）", cfg.BoostMaxSpeed, cfg.BoostMaxSpeed*54, cfg.BoostMaxSpeed*52)
+	}
+
+	// Release EC 0x2C/0x2D first when hardware-boosting (100%) so manual targets do not interfere.
 	if on {
 		c2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = w.WriteByte(c2, controller.ECRegFan1, controller.ECReleaseValue)
@@ -1055,7 +1083,36 @@ func (s *Service) SetFanBoost(on bool) string {
 	if on {
 		return "已开启硬件强冷满速（EC[0xC3].b0 FANM=1，风扇正在拉满）"
 	}
-	return "已关闭硬件强冷满速（EC[0xC3].b0 FANM=0，恢复温控）"
+	return "已关闭强冷（EC[0xC3].b0 FANM=0，恢复温控）"
+}
+
+// SetBoostMaxSpeed saves the configured boost ceiling (60..100%) and immediately
+// re-applies it live when boost is currently active.
+func (s *Service) SetBoostMaxSpeed(pct int) string {
+	if pct < 60 {
+		pct = 60
+	} else if pct > 100 {
+		pct = 100
+	}
+	_ = s.ApplyConfig(func(c *config.Config) { c.BoostMaxSpeed = pct })
+	s.mu.RLock()
+	active := s.ManualBoost
+	s.mu.RUnlock()
+	if active {
+		return s.SetFanBoost(true)
+	}
+	if pct >= 100 {
+		return "强冷上限已设为 100%（硬件满速 FANM）"
+	}
+	return fmt.Sprintf("强冷上限已设为 %d%%（开启强冷时≈ CPU %d / GPU %d RPM）", pct, pct*54, pct*52)
+}
+
+// ClearDiskLogs deletes active and rotated disk log files immediately.
+func (s *Service) ClearDiskLogs() string {
+	if err := s.Logger.ClearDiskLogs(); err != nil {
+		return "清理磁盘日志失败: " + err.Error()
+	}
+	return "已清空磁盘日志文件与历史备份"
 }
 
 // SetTouchpad toggles the real hardware touchpad switch via 0xFB00/0x0202 (TPON/TPOF).

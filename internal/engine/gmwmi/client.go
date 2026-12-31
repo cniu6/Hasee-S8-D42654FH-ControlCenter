@@ -2,10 +2,10 @@ package gmwmi
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -26,12 +26,17 @@ type Event struct {
 	Summary   string `json:"summary"`
 }
 
-// Client talks to root\wmi:RW_GMWMI through the auditable GmwmiCli.exe helper.
+// Client talks to root\wmi:RW_GMWMI through a persistent `GmwmiCli.exe serve`
+// pipe (eliminating per-second .NET process spawns) and streams GMC_WMIEvent.
 type Client struct {
-	CliPath string
-	DryRun  bool
-	Logger  *log.Logger
-	mu      sync.Mutex
+	CliPath  string
+	DryRun   bool
+	Logger   *log.Logger
+	mu       sync.Mutex
+	srvCmd   *exec.Cmd
+	srvIn    io.WriteCloser
+	srvOut   *bufio.Scanner
+	srvReady bool
 }
 
 func NewClient(cliPath string, dryRun bool, logger *log.Logger) *Client {
@@ -49,6 +54,145 @@ func (c *Client) Available() bool {
 	return err == nil && !st.IsDir()
 }
 
+// Close shuts down the persistent GmwmiCli serve child process if running.
+func (c *Client) Close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closeServerLocked()
+}
+
+func (c *Client) closeServerLocked() {
+	if c.srvIn != nil {
+		_, _ = io.WriteString(c.srvIn, "quit\n")
+		_ = c.srvIn.Close()
+		c.srvIn = nil
+	}
+	if c.srvCmd != nil {
+		cmd := c.srvCmd
+		c.srvCmd = nil
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(1 * time.Second):
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			<-done
+		}
+	}
+	c.srvOut = nil
+	c.srvReady = false
+}
+
+func (c *Client) ensureServerLocked() error {
+	if c.srvReady && c.srvCmd != nil && c.srvIn != nil && c.srvOut != nil {
+		return nil
+	}
+	c.closeServerLocked()
+	cmd := exec.Command(c.CliPath, "serve")
+	cmd.Dir = filepath.Dir(c.CliPath)
+	cmd.SysProcAttr = process.HiddenSysProcAttr()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	sc := bufio.NewScanner(stdout)
+	readyCh := make(chan bool, 1)
+	go func() {
+		ok := sc.Scan() && strings.TrimSpace(sc.Text()) == "READY"
+		readyCh <- ok
+	}()
+	select {
+	case ok := <-readyCh:
+		if !ok {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			_ = stdin.Close()
+			_ = cmd.Wait()
+			return fmt.Errorf("GmwmiCli serve 启动失败（未收到 READY）")
+		}
+	case <-time.After(cliTimeout):
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		return fmt.Errorf("GmwmiCli serve 启动超时")
+	}
+	c.srvCmd = cmd
+	c.srvIn = stdin
+	c.srvOut = sc
+	c.srvReady = true
+	return nil
+}
+
+func (c *Client) callServerLocked(ctx context.Context, line string) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := c.ensureServerLocked(); err != nil {
+			lastErr = err
+			continue
+		}
+		if _, err := io.WriteString(c.srvIn, line+"\n"); err != nil {
+			c.closeServerLocked()
+			lastErr = err
+			continue
+		}
+		type scanRes struct {
+			line string
+			ok   bool
+		}
+		ch := make(chan scanRes, 1)
+		sc := c.srvOut
+		go func() {
+			if sc.Scan() {
+				ch <- scanRes{line: strings.TrimSpace(sc.Text()), ok: true}
+			} else {
+				ch <- scanRes{ok: false}
+			}
+		}()
+		select {
+		case <-ctx.Done():
+			c.closeServerLocked()
+			return "", ctx.Err()
+		case <-time.After(cliTimeout):
+			c.closeServerLocked()
+			lastErr = fmt.Errorf("GmwmiCli serve 响应超时")
+		case r := <-ch:
+			if !r.ok {
+				c.closeServerLocked()
+				lastErr = fmt.Errorf("GmwmiCli serve 管道已断开")
+				continue
+			}
+			if strings.HasPrefix(r.line, "OK ") {
+				return strings.TrimSpace(r.line[3:]), nil
+			}
+			if strings.HasPrefix(r.line, "ERR ") {
+				return "", fmt.Errorf("GmwmiCli %s", strings.TrimSpace(r.line[4:]))
+			}
+			return "", fmt.Errorf("GmwmiCli 无效响应: %s", r.line)
+		}
+	}
+	return "", lastErr
+}
+
 func (c *Client) Transfer(ctx context.Context, req Buffer) (Buffer, error) {
 	var resp Buffer
 	if c.DryRun {
@@ -61,11 +205,11 @@ func (c *Client) Transfer(ctx context.Context, req Buffer) (Buffer, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	out, err := c.runCLI(ctx, "xfer", hex.EncodeToString(req[:]))
+	hexOut, err := c.callServerLocked(ctx, "xfer "+hex.EncodeToString(req[:]))
 	if err != nil {
 		return resp, err
 	}
-	raw, err := hex.DecodeString(strings.TrimSpace(string(out)))
+	raw, err := hex.DecodeString(hexOut)
 	if err != nil {
 		return resp, fmt.Errorf("解析 GMWMI 返回失败: %w", err)
 	}
@@ -83,31 +227,16 @@ func (c *Client) ReadRaw(ctx context.Context) (Buffer, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out, err := c.runCLI(ctx, "read")
+	hexOut, err := c.callServerLocked(ctx, "read")
 	if err != nil {
 		return resp, err
 	}
-	raw, err := hex.DecodeString(strings.TrimSpace(string(out)))
+	raw, err := hex.DecodeString(hexOut)
 	if err != nil || len(raw) != BufferSize {
 		return resp, fmt.Errorf("无效 RW_GMWMI 缓冲")
 	}
 	copy(resp[:], raw)
 	return resp, nil
-}
-
-func (c *Client) runCLI(ctx context.Context, args ...string) ([]byte, error) {
-	cctx, cancel := context.WithTimeout(ctx, cliTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, c.CliPath, args...)
-	cmd.Dir = filepath.Dir(c.CliPath)
-	cmd.SysProcAttr = process.HiddenSysProcAttr()
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("GmwmiCli %v: %w (%s)", args, err, strings.TrimSpace(process.DecodeOutput(stderr.Bytes())))
-	}
-	return out, nil
 }
 
 func (c *Client) Detect(ctx context.Context) (Capabilities, error) {

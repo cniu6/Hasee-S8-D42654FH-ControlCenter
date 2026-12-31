@@ -57,7 +57,8 @@ func main() {
 	trayOnly := flag.Bool("tray-only", false, "start hidden in system tray")
 	shutdown := flag.Bool("shutdown", false, "signal running instance to exit gracefully")
 	watchdogMode := flag.Bool("watchdog", false, "internal: run detached fan-release watchdog")
-	watchdogHB := flag.String("watchdog-heartbeat", "", "internal: heartbeat file path")
+	watchdogPID := flag.Int("watchdog-pid", 0, "internal: parent PID for zero-disk kernel event watchdog")
+	watchdogHB := flag.String("watchdog-heartbeat", "", "internal: legacy heartbeat file path")
 	watchdogTimeout := flag.Int("watchdog-timeout", 30, "internal: heartbeat timeout seconds")
 	watchdogStateDir := flag.String("watchdog-state-dir", "", "internal: state directory for crash-loop guard")
 	watchdogCrashLog := flag.String("watchdog-crash-log", "", "internal: crash log path")
@@ -94,6 +95,7 @@ func main() {
 			stateDir = p.StateDir
 		}
 		watchdog.RunLoop(watchdog.Config{
+			ParentPID:     *watchdogPID,
 			HeartbeatPath: *watchdogHB,
 			ModulePath:    mod,
 			Timeout:       time.Duration(*watchdogTimeout) * time.Second,

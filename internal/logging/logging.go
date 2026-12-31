@@ -7,25 +7,41 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 const (
-	maxLogBytes = 2 * 1024 * 1024
-	maxBackups  = 3
+	// Hard disk cap: 512 KB active + 1 backup = <= 1 MB total.
+	maxLogBytes = 512 * 1024
+	maxBackups  = 1
+
+	DiskModeOff     = "off"     // 0 disk writes; in-memory ring buffer only
+	DiskModeEvents  = "events"  // default: key lifecycle/mode/error events only
+	DiskModeVerbose = "verbose" // include routine fan-step writes on disk
 )
 
-type rotatingWriter struct {
-	mu      sync.Mutex
-	path    string
-	file    *os.File
-	size    int64
-	ringMu  sync.Mutex
-	recent  []string
-	maxLine int
+func normalizeDiskMode(mode string) string {
+	switch mode {
+	case DiskModeOff, DiskModeEvents, DiskModeVerbose:
+		return mode
+	default:
+		return DiskModeEvents
+	}
 }
 
-// RingLogger wraps a rotating file logger and keeps the latest lines in memory
-// so the native Diagnostics page can display live logs without re-reading disk.
+type rotatingWriter struct {
+	mu       sync.Mutex
+	path     string
+	file     *os.File
+	size     int64
+	diskMode string
+	ringMu   sync.Mutex
+	recent   []string
+	maxLine  int
+}
+
+// RingLogger keeps the latest 300 lines in memory for the native Diagnostics page
+// while strictly capping optional disk writes (<= 512 KB x 1 backup).
 type RingLogger struct {
 	*log.Logger
 	w *rotatingWriter
@@ -33,13 +49,14 @@ type RingLogger struct {
 
 func New(path string) (*RingLogger, func()) {
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	rw := &rotatingWriter{path: path, maxLine: 300}
-	_ = rw.open()
-	var out io.Writer = rw
-	if rw.file == nil {
-		out = io.Discard
+	rw := &rotatingWriter{
+		path:     path,
+		maxLine:  300,
+		diskMode: DiskModeEvents,
 	}
-	l := log.New(out, "", log.Ldate|log.Ltime|log.Lmicroseconds)
+	rw.pruneOldBackupsLocked()
+	_ = rw.openLocked()
+	l := log.New(rw, "", log.Ldate|log.Ltime|log.Lmicroseconds)
 	return &RingLogger{Logger: l, w: rw}, func() {
 		rw.mu.Lock()
 		defer rw.mu.Unlock()
@@ -48,6 +65,83 @@ func New(path string) (*RingLogger, func()) {
 			rw.file = nil
 		}
 	}
+}
+
+// SetDiskMode switches disk persistence live without restarting.
+func (r *RingLogger) SetDiskMode(mode string) {
+	if r == nil || r.w == nil {
+		return
+	}
+	m := normalizeDiskMode(mode)
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	r.w.diskMode = m
+	if m == DiskModeOff {
+		if r.w.file != nil {
+			_ = r.w.file.Close()
+			r.w.file = nil
+		}
+		return
+	}
+	if r.w.file == nil {
+		_ = r.w.openLocked()
+	}
+}
+
+// PrintfMem logs routine telemetry/fan steps into the in-memory ring buffer.
+// Writes to disk ONLY when disk mode is "verbose" (zero disk I/O by default).
+func (r *RingLogger) PrintfMem(format string, v ...any) {
+	if r == nil || r.w == nil {
+		return
+	}
+	line := fmt.Sprintf("%s %s", time.Now().Format("2006/01/02 15:04:05.000000"), fmt.Sprintf(format, v...))
+	r.w.appendRing(line)
+
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	if r.w.diskMode != DiskModeVerbose {
+		return
+	}
+	r.w.writeDiskLocked([]byte(line + "\n"))
+}
+
+// ClearDiskLogs removes the active log file and all rotated backups.
+func (r *RingLogger) ClearDiskLogs() error {
+	if r == nil || r.w == nil {
+		return nil
+	}
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	if r.w.file != nil {
+		_ = r.w.file.Close()
+		r.w.file = nil
+	}
+	_ = os.Remove(r.w.path)
+	for i := 1; i <= 5; i++ {
+		_ = os.Remove(fmt.Sprintf("%s.%d", r.w.path, i))
+	}
+	r.w.size = 0
+	if r.w.diskMode != DiskModeOff {
+		return r.w.openLocked()
+	}
+	return nil
+}
+
+// DiskBytes returns total bytes currently used by active + rotated log files.
+func (r *RingLogger) DiskBytes() int64 {
+	if r == nil || r.w == nil {
+		return 0
+	}
+	var total int64
+	if st, err := os.Stat(r.w.path); err == nil {
+		total += st.Size()
+	}
+	for i := 1; i <= maxBackups; i++ {
+		if st, err := os.Stat(fmt.Sprintf("%s.%d", r.w.path, i)); err == nil {
+			total += st.Size()
+		}
+	}
+	return total
 }
 
 func (r *RingLogger) RecentLines(n int) []string {
@@ -73,7 +167,22 @@ func (r *RingLogger) Path() string {
 	return r.w.path
 }
 
-func (rw *rotatingWriter) open() error {
+func (rw *rotatingWriter) appendRing(line string) {
+	rw.ringMu.Lock()
+	rw.recent = append(rw.recent, trimNewline(line))
+	if len(rw.recent) > rw.maxLine {
+		rw.recent = rw.recent[len(rw.recent)-rw.maxLine:]
+	}
+	rw.ringMu.Unlock()
+}
+
+func (rw *rotatingWriter) pruneOldBackupsLocked() {
+	for i := maxBackups + 1; i <= 5; i++ {
+		_ = os.Remove(fmt.Sprintf("%s.%d", rw.path, i))
+	}
+}
+
+func (rw *rotatingWriter) openLocked() error {
 	f, err := os.OpenFile(rw.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -91,6 +200,7 @@ func (rw *rotatingWriter) rotateLocked() {
 		_ = rw.file.Close()
 		rw.file = nil
 	}
+	rw.pruneOldBackupsLocked()
 	for i := maxBackups; i >= 1; i-- {
 		src := fmt.Sprintf("%s.%d", rw.path, i-1)
 		if i == 1 {
@@ -101,33 +211,39 @@ func (rw *rotatingWriter) rotateLocked() {
 		_ = os.Rename(src, dst)
 	}
 	rw.size = 0
-	_ = rw.open()
+	_ = rw.openLocked()
 }
 
-func (rw *rotatingWriter) Write(p []byte) (int, error) {
-	line := string(p)
-	rw.ringMu.Lock()
-	rw.recent = append(rw.recent, trimNewline(line))
-	if len(rw.recent) > rw.maxLine {
-		rw.recent = rw.recent[len(rw.recent)-rw.maxLine:]
-	}
-	rw.ringMu.Unlock()
-
-	rw.mu.Lock()
-	defer rw.mu.Unlock()
+func (rw *rotatingWriter) writeDiskLocked(p []byte) int {
 	if rw.file == nil {
-		return len(p), nil
+		if err := rw.openLocked(); err != nil {
+			return len(p)
+		}
 	}
 	if rw.size+int64(len(p)) > maxLogBytes {
 		rw.rotateLocked()
 	}
 	if rw.file == nil {
+		return len(p)
+	}
+	n, _ := rw.file.Write(p)
+	rw.size += int64(n)
+	return n
+}
+
+func (rw *rotatingWriter) Write(p []byte) (int, error) {
+	rw.appendRing(string(p))
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	if rw.diskMode == DiskModeOff {
 		return len(p), nil
 	}
-	n, err := rw.file.Write(p)
-	rw.size += int64(n)
-	return n, err
+	_ = rw.writeDiskLocked(p)
+	return len(p), nil
 }
+
+// Keep unused import guard clean if io is removed later.
+var _ io.Writer = (*rotatingWriter)(nil)
 
 func trimNewline(s string) string {
 	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == '\r') {

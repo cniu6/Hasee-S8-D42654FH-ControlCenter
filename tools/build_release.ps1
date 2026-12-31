@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "v2.2.4",
+    [string]$Version = "v2.3.0",
     [switch]$SkipTests,
     [switch]$PublishGitHub,
     [switch]$RestartApp
@@ -116,8 +116,9 @@ if ($PublishGitHub) {
 
 ### 主要特性
 - 纯 Go (`CGO_ENABLED=0`) + MyGo GPU 原生桌面端，零 Rust / 零 Electron / 零未签名驱动
-- EC 闭环风扇曲线（3–12 节点可拖拽，默认 8 节点）+ 目标温度 PI + 手动定速 + 真实强冷 (`EC[0xC3].b0 FANM`)
-- 独显直连 / 混合 / 纯核显 MUX 一键切换、CPU Intel RAPL `PL1/PL2/Tau` 读写、RTX 4060 功耗墙与锁频
+- EC 闭环风扇曲线（3–12 节点可拖拽，默认 8 节点）+ 目标温度 PI + 手动定速 + **可调上限强冷（60%–100%，静音闭环或 `EC[0xC3].b0 FANM` 满转）**
+- **超低后台 I/O（v2.3.0）**：纯 Win32 内核事件看门狗（零心跳文件）、`GmwmiCli.exe serve` 常驻管道（消除每秒拉起子进程）、内存优先日志（`512 KB × 1` 强上限 + 纯内存 0 写盘开关）、PawnIO 总线等待退避
+- 独显直连 / 混合 / 纯核显 MUX 一键切换、CPU Intel RAPL ``PL1/PL2/Tau`` 读写、RTX 4060 功耗墙与锁频
 - **CPU 实时限频原因检测**（IntelMSR `0x19C/0x1B1/0x1A2/0x198` 只读）+ 适配器/电池充放电功率 + **免拔电重刷 EC 功耗表**
 - **单任务最高级 `SYSTEM` 开机自启**（大带小：锁屏前控风，登录后自动免 UAC 拉起静默托盘并移交）
 - 8 项只读全面硬件体检、256 字节 EC 快照解码、看门狗防崩溃释放与自动重启、全周期内存回收

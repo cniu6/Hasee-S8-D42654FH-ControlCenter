@@ -127,10 +127,94 @@ internal static class Program
         return 0;
     }
 
+    private static int Serve()
+    {
+        ManagementScope scope = new ManagementScope(WmiNamespace);
+        ManagementObject cachedMo = null;
+        Action resetMo = delegate {
+            if (cachedMo != null) { try { cachedMo.Dispose(); } catch { } cachedMo = null; }
+        };
+        Func<ManagementObject> getMo = delegate {
+            if (cachedMo == null)
+            {
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(scope, new SelectQuery(WmiClass)))
+                {
+                    foreach (ManagementObject mo in searcher.Get())
+                    {
+                        cachedMo = mo;
+                        break;
+                    }
+                }
+                if (cachedMo == null) throw new Exception("RW_GMWMI instance not found");
+            }
+            return cachedMo;
+        };
+
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        string line;
+        while ((line = Console.ReadLine()) != null)
+        {
+            line = line.Trim();
+            if (line.Length == 0) continue;
+            if (line == "quit") break;
+
+            bool ok = false;
+            string reply = "";
+            for (int attempt = 0; attempt < 2 && !ok; attempt++)
+            {
+                try
+                {
+                    ManagementObject mo = getMo();
+                    if (line == "read")
+                    {
+                        mo.Get();
+                        byte[] bytes = mo["BufferBytes"] as byte[];
+                        if (bytes == null || bytes.Length != BufferSize)
+                            throw new Exception("BufferBytes missing or invalid");
+                        reply = "OK " + ToHex(bytes);
+                        ok = true;
+                    }
+                    else if (line.StartsWith("xfer "))
+                    {
+                        byte[] data = FromHex(line.Substring(5));
+                        mo.SetPropertyValue("BufferBytes", data);
+                        mo.Put();
+                        mo.Get();
+                        byte[] bytes = mo["BufferBytes"] as byte[];
+                        if (bytes == null || bytes.Length != BufferSize)
+                            throw new Exception("BufferBytes missing or invalid");
+                        reply = "OK " + ToHex(bytes);
+                        ok = true;
+                    }
+                    else
+                    {
+                        reply = "ERR unknown command";
+                        ok = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    resetMo();
+                    if (attempt == 1)
+                    {
+                        string msg = (ex.Message ?? "error").Replace('\r', ' ').Replace('\n', ' ');
+                        reply = "ERR " + msg;
+                    }
+                }
+            }
+            Console.WriteLine(reply);
+            Console.Out.Flush();
+        }
+        resetMo();
+        return 0;
+    }
+
     private static int Main(string[] args)
     {
         try
         {
+            if (args.Length == 1 && args[0] == "serve") return Serve();
             if (args.Length == 1 && args[0] == "read") { Console.WriteLine(ToHex(ReadBuffer())); return 0; }
             if (args.Length == 2 && args[0] == "write") { WriteBuffer(FromHex(args[1])); return 0; }
             if (args.Length == 2 && args[0] == "xfer") { WriteBuffer(FromHex(args[1])); Console.WriteLine(ToHex(ReadBuffer())); return 0; }
