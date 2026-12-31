@@ -61,18 +61,19 @@ if ($LASTEXITCODE -ne 0) { throw "编译 probe.exe 失败 (exit=$LASTEXITCODE)" 
 Write-Host "[4/6] 同步运行时资源 assets -> bin/assets..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Path $binAssets -Force | Out-Null
 Get-ChildItem -LiteralPath $assetsSrc -Recurse -File | ForEach-Object {
-    $rel = $_.FullName.Substring($assetsSrc.Length).TrimStart('\', '/')
+    $file = $_
+    $rel = $file.FullName.Substring($assetsSrc.Length).TrimStart('\', '/')
     $dst = Join-Path $binAssets $rel
     $dstDir = Split-Path $dst -Parent
     if (-not (Test-Path -LiteralPath $dstDir)) {
         New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
     }
     try {
-        Copy-Item -LiteralPath $_.FullName -Destination $dst -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $file.FullName -Destination $dst -Force -ErrorAction Stop
     } catch {
-        $bak = Join-Path $root (".running_old_asset_{0}_{1}.tmp" -f (Get-Date -Format 'yyyyMMdd_HHmmss_fff'), $_.Name)
+        $bak = Join-Path $root (".running_old_asset_{0}_{1}.tmp" -f (Get-Date -Format 'yyyyMMdd_HHmmss_fff'), $file.Name)
         Move-Item -LiteralPath $dst -Destination $bak -Force
-        Copy-Item -LiteralPath $_.FullName -Destination $dst -Force
+        Copy-Item -LiteralPath $file.FullName -Destination $dst -Force
         Write-Host "  运行中旧资源已移出 bin/assets/: $bak" -ForegroundColor DarkGray
     }
 }
