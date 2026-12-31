@@ -126,9 +126,11 @@ if ($PublishGitHub) {
 下载 ``$zipName`` 解压后运行 ``bin\shenzhou-fan.exe``（需管理员权限启用 PawnIO EC / IntelMSR）；SHA-256 见 ``SHA256SUMS.txt``。
 "@
 
-    $exists = $false
-    gh release view $Version *> $null
-    if ($LASTEXITCODE -eq 0) { $exists = $true }
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $null = & gh release view $Version 2>&1
+    $exists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEAP
     if ($exists) {
         gh release upload $Version $zipPath $sumsPath --clobber
         if ($LASTEXITCODE -ne 0) { throw "gh release upload 失败" }
