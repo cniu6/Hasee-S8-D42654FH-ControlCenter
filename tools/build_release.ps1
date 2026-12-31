@@ -57,12 +57,25 @@ $probeExe = Join-Path $binDir 'probe.exe'
 go build -trimpath -ldflags "-s -w" -o $probeExe .\cmd\probe
 if ($LASTEXITCODE -ne 0) { throw "编译 probe.exe 失败 (exit=$LASTEXITCODE)" }
 
-# 4. Mirror runtime assets into bin/assets/
+# 4. Sync runtime assets into bin/assets/ safely (without removing a locked cwd directory)
 Write-Host "[4/6] 同步运行时资源 assets -> bin/assets..." -ForegroundColor Yellow
-if (Test-Path -LiteralPath $binAssets) {
-    Remove-Item -LiteralPath $binAssets -Recurse -Force
+New-Item -ItemType Directory -Path $binAssets -Force | Out-Null
+Get-ChildItem -LiteralPath $assetsSrc -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($assetsSrc.Length).TrimStart('\', '/')
+    $dst = Join-Path $binAssets $rel
+    $dstDir = Split-Path $dst -Parent
+    if (-not (Test-Path -LiteralPath $dstDir)) {
+        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+    }
+    try {
+        Copy-Item -LiteralPath $_.FullName -Destination $dst -Force -ErrorAction Stop
+    } catch {
+        $bak = Join-Path $root (".running_old_asset_{0}_{1}.tmp" -f (Get-Date -Format 'yyyyMMdd_HHmmss_fff'), $_.Name)
+        Move-Item -LiteralPath $dst -Destination $bak -Force
+        Copy-Item -LiteralPath $_.FullName -Destination $dst -Force
+        Write-Host "  运行中旧资源已移出 bin/assets/: $bak" -ForegroundColor DarkGray
+    }
 }
-Copy-Item -LiteralPath $assetsSrc -Destination $binAssets -Recurse -Force
 
 # 5. Stage portable package, zip, and SHA-256 checksums
 Write-Host "[5/6] 打包便携发布包与 SHA256SUMS.txt..." -ForegroundColor Yellow
@@ -77,7 +90,7 @@ New-Item -ItemType Directory -Path (Join-Path $stageDir 'tools') -Force | Out-Nu
 
 Copy-Item -LiteralPath $mainExe -Destination (Join-Path $stageDir 'bin\shenzhou-fan.exe') -Force
 Copy-Item -LiteralPath $probeExe -Destination (Join-Path $stageDir 'bin\probe.exe') -Force
-Copy-Item -LiteralPath $binAssets -Destination (Join-Path $stageDir 'bin\assets') -Recurse -Force
+Copy-Item -LiteralPath $assetsSrc -Destination (Join-Path $stageDir 'bin\assets') -Recurse -Force
 Get-ChildItem -LiteralPath $binDir -Filter '*.bat' -File | Copy-Item -Destination (Join-Path $stageDir 'bin') -Force
 Copy-Item -LiteralPath (Join-Path $root 'tools\switch_autostart.ps1') -Destination (Join-Path $stageDir 'tools\switch_autostart.ps1') -Force
 Copy-Item -LiteralPath (Join-Path $root 'uninstall.ps1') -Destination (Join-Path $stageDir 'uninstall.ps1') -Force
