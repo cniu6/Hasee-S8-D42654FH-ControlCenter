@@ -77,14 +77,10 @@ Get-ChildItem -LiteralPath $assetsSrc -Recurse -File | ForEach-Object {
     }
 }
 
-# 5. Stage portable package, zip, and SHA-256 checksums
-Write-Host "[5/6] 打包便携发布包与 SHA256SUMS.txt..." -ForegroundColor Yellow
-if (Test-Path -LiteralPath $stageDir) {
-    Remove-Item -LiteralPath $stageDir -Recurse -Force
-}
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
+# 5. Clean old dist artifacts, stage portable package, zip, remove temp stage dir, and write SHA-256
+Write-Host "[5/6] 清理旧打包产物并生成便携发布包与 SHA256SUMS.txt..." -ForegroundColor Yellow
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+Get-ChildItem -LiteralPath $distDir -Filter 'Hasee-S8-D42654FH-ControlCenter-*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path (Join-Path $stageDir 'bin') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stageDir 'tools') -Force | Out-Null
 
@@ -98,18 +94,23 @@ Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $st
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stageDir 'LICENSE') -Force
 
 Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
+Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $zipName = Split-Path $zipPath -Leaf
 "$hash  $zipName" | Set-Content -LiteralPath $sumsPath -Encoding ascii
 Write-Host "  已生成: $zipPath" -ForegroundColor Green
 Write-Host "  SHA256: $hash" -ForegroundColor Gray
 
-# 6. Optional local app restart and GitHub Release publish
+# 6. Optional local app restart (detached via explorer.exe to escape terminal/runner Job Objects) and GitHub Release publish
 if ($RestartApp) {
-    Write-Host "[重启] 使用 --replace 平滑重启本地控制台..." -ForegroundColor Yellow
-    Start-Process -FilePath $mainExe -ArgumentList '--replace' -WorkingDirectory $binDir
-    Start-Sleep -Seconds 2
+    Write-Host "[重启] 优雅退出旧实例并通过 Explorer 独立拉起本地控制台..." -ForegroundColor Yellow
+    if (Test-Path -LiteralPath $mainExe) {
+        & $mainExe --shutdown *> $null
+        Start-Sleep -Milliseconds 1500
+    }
     Get-ChildItem -LiteralPath $root -Filter '.running_old*.tmp' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $mainExe + '"')
+    Start-Sleep -Seconds 2
 }
 
 if ($PublishGitHub) {
